@@ -15,25 +15,14 @@
  */
 import http from "node:http";
 import net from "node:net";
+import { route, ROUTES } from "./gateway-route.js";
 import { createX402App } from "./x402.js";
 
 const PORT = Number(process.env.PORT ?? 8080);
-const ROUTES: Record<string, number> = { rpc: 8890, indexer: 8787, tx: 8788, compiler: 8000, control: 8791, agent: 8792 };
 const x402 = await createX402App().catch((e: Error) => {
   console.log(`[x402] DISABLED (fail closed): ${e.message}`);
   return null;
 });
-
-function route(url = "/"): { port: number; path: string } | null {
-  const m = /^\/([a-z]+)(\/.*)?$/.exec(url.split("?")[0]!);
-  const port = m ? ROUTES[m[1]!] : undefined;
-  if (!port) return null;
-  const rest = url.slice(m![1]!.length + 1);
-  const path = rest.startsWith("/") ? rest : `/${rest}`;
-  // the machine endpoint is sold through x402; never expose it unpaid
-  if (m![1] === "agent" && /^\/hedge(\/|\?|$)/.test(path)) return null;
-  return { port, path };
-}
 
 async function upstreamHealth() {
   const out: Record<string, boolean> = {};
