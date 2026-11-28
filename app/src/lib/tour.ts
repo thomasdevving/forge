@@ -149,9 +149,10 @@ export function tourUnseen(id: TourId): boolean {
   }
 }
 
-export function markTourSeen(id: TourId) {
+/** Finishing a tour marks that page's tour as seen; skipping one marks them all, so it does not start again on the next page. */
+export function markTourSeen(id: TourId, skipped = false) {
   try {
-    localStorage.setItem(key(id), "done");
+    for (const t of skipped ? (Object.keys(TOURS) as TourId[]) : [id]) localStorage.setItem(key(t), "done");
   } catch {
     /* storage unavailable */
   }

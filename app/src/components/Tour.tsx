@@ -68,8 +68,8 @@ export function Tour({ id, open, onClose }: { id: TourId; open: boolean; onClose
 
   const present = useCallback(() => steps.map((s) => visible(find(s.target))), [steps]);
 
-  const close = useCallback(() => {
-    markTourSeen(id);
+  const close = useCallback((skipped = false) => {
+    markTourSeen(id, skipped);
     setIndex(null);
     setRect(null);
     onCloseRef.current();
@@ -156,7 +156,7 @@ export function Tour({ id, open, onClose }: { id: TourId; open: boolean; onClose
       if (e.key === "Escape") {
         e.preventDefault();
         e.stopPropagation();
-        close();
+        close(true);
       } else if (e.key === "ArrowRight") {
         e.preventDefault();
         go(1);
@@ -248,7 +248,7 @@ export function Tour({ id, open, onClose }: { id: TourId; open: boolean; onClose
           <span className="cap num">
             {String(pos).padStart(2, "0")} / {String(order.length).padStart(2, "0")}
           </span>
-          <button className="cap hover:text-ink" onClick={close}>
+          <button className="cap hover:text-ink" onClick={() => close(true)}>
             Skip tour
           </button>
         </div>

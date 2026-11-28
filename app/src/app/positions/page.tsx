@@ -85,7 +85,7 @@ function PositionCard({ s, m, onAction, busy, working, tour }: { s: StrategyView
             <tbody className="num">
               {s.legs.map((l, i) => {
                 const pa = 1.0001 ** l.tick_lower * 10 ** (bd - qd), pb = 1.0001 ** l.tick_upper * 10 ** (bd - qd);
-                const esc = l.kind_tag <= 1 ? `${fmtNum(atoms(l.escrow_quote, qd), 2)} ${quoteSymbol(m)}${BigInt(l.escrow_base) > 0n ? ` · ${fmtNum(atoms(l.escrow_base, bd), 4)} ${baseSymbol(m)}` : ""}` : l.kind_tag === 2 ? `${fmtNum(atoms(l.provided_quote, qd), 2)} ${quoteSymbol(m)}` : `${fmtNum(atoms(l.provided_base, bd), 4)} ${baseSymbol(m)}`;
+                const esc = l.kind_tag <= 1 ? `${fmtNum(atoms(l.escrow_quote, qd), 2)} ${quoteSymbol(m)}${BigInt(l.escrow_base) > 0n ? ` · ${fmtNum(atoms(l.escrow_base, bd), 4)} ${baseSymbol(m)}` : ""}` : l.kind_tag === 2 ? `${fmtNum(l.restored ? 0 : atoms(l.provided_quote, qd), 2)} ${quoteSymbol(m)}` : `${fmtNum(l.restored ? 0 : atoms(l.provided_base, bd), 4)} ${baseSymbol(m)}`; // an unwound leg has gone back to the owner
                 return (
                   <tr key={i}>
                     <td className="font-sans"><span className="flex items-center gap-2"><span className={`h-2.5 w-[3px] ${l.kind_tag <= 1 ? "bg-accent" : "bg-steel"}`} />{KIND_LABEL[l.kind_tag]}</span></td>
