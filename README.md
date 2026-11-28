@@ -12,7 +12,7 @@ lending their ranges.
 | | |
 |---|---|
 | Live app | **https://forge-agr18.vercel.app** (runs on a Surfpool mainnet fork with test funds; see below) |
-| Demo video (< 3 min) | _link to be added_ |
+| Demo video (< 3 min) | [youtu.be/F1YcnoS86VI](https://youtu.be/F1YcnoS86VI) |
 | Program | Anchor 1.2.2, Rust, [`programs/forge`](programs/forge) |
 | Program ID | `8RQGTBgTpbvxZ9BFHpFthHRw5JkaHiUpfrMmjfUv3NN5` (same ID on the fork and on devnet) |
 
