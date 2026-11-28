@@ -27,6 +27,7 @@ import {
 } from "@solana/kit";
 import { z } from "zod";
 import { API, balances, get, log, markets, post, policy, rpc, rpcSubscriptions, tokenAccount, treasuryKey, USDC } from "./common.js";
+import { checkOpenTransaction, expectedOpen } from "./guard.js";
 
 const MODEL = process.env.TREASURY_MODEL ?? "claude-sonnet-5-5";
 const usd = (x: number) => `$${x.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
@@ -194,13 +195,30 @@ Work like this: read the treasury, decide which exposure the policy says to prot
 
 async function execute(key: KeyPairSigner, o: Option) {
   const ms = await markets();
-  const m = ms.find((x) => x.name === o.facts.market)!;
+  const m = ms.find((x) => x.name === o.facts.market);
+  if (!m || o.open.market !== m.address) throw new Error("the open request is for a different market than the approved option");
+  // The approval covered the verified certificate and the policy; bind what gets signed to both.
+  const hash = String(o.facts.certificate_hash);
+  const certificate = await get<Parameters<typeof expectedOpen>[0]["certificate"]>(`/compiler/certificates/${hash}`);
+  const v = await post<{ valid: boolean; hash: string }>("/x402/verify", certificate);
+  if (!v.valid || v.hash !== hash) throw new Error("the stored certificate no longer verifies");
+  const expected = expectedOpen({
+    owner: key.address,
+    open: o.open as Parameters<typeof expectedOpen>[0]["open"],
+    certificate,
+    certificateHash: hash,
+    policyPremiumUsd: policy.hedge_premium_budget_usd,
+    quoteDecimals: Number(m.quoteDecimals ?? 6),
+  });
+  log("Treasury Agent", `open request matches certificate ${hash.slice(0, 12)}… and the policy budget; checking every transaction before signing`);
   const sendAndConfirm = sendAndConfirmTransactionFactory({ rpc: rpc as never, rpcSubscriptions: rpcSubscriptions as never });
   const body = { ...o.open, owner: key.address, nonce: String(Date.now()), userBase: await tokenAccount(key.address, m.baseMint), userQuote: await tokenAccount(key.address, USDC) };
   for (let guard = 0; guard < 24; guard++) {
     const r = await post<{ transactions: { transaction: string; lastValidBlockHeight: string | null }[]; done: boolean; strategy?: string; steps?: number }>("/tx/build/open", body);
     if (r.done || r.transactions.length === 0) return log("Treasury Agent", `position ${r.strategy ?? ""} open`);
     const built = r.transactions[0]!;
+    // refuses (throws) unless it is FORGE's open of exactly the certified legs, within budget, signed only by the treasury
+    checkOpenTransaction(built.transaction, expected);
     // the builder's unsigned transaction: the treasury key fills its signature slot
     const signed = await signTransaction([key.keyPair], getTransactionDecoder().decode(getBase64Encoder().encode(built.transaction)));
     if (!built.lastValidBlockHeight) throw new Error("the builder returned no blockhash lifetime");
@@ -209,6 +227,7 @@ async function execute(key: KeyPairSigner, o: Option) {
     log("Solana (fork)", `confirmed ${getSignatureFromTransaction(signed).slice(0, 16)}…`);
     if (r.steps === 1) return log("Treasury Agent", `position ${r.strategy ?? ""} open`);
   }
+  throw new Error("the open did not finish after 24 steps");
 }
 
 async function main() {
