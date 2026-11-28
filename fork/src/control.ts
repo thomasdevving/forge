@@ -17,6 +17,7 @@
  * The reference keeper republishes every market's *scenario price* (never the pool price) every 20 s
  * so each reference stays fresh; the program's checks still compare pools against it.
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 import Fastify from "fastify";
 import cors from "@fastify/cors";
 import { address, type Address } from "@solana/kit";
@@ -26,6 +27,7 @@ import { ata, fundWallet, loadKey, readDeployment, writeDeployment } from "./env
 import { mirrorOnto, readMainnetBalances } from "./mirror.js";
 import { discoverMarket, OnboardError, setupMarket } from "./onboard.js";
 import { movePoolTo } from "./price.js";
+import { clientKey, RateLimit } from "./ratelimit.js";
 import { MARKETS } from "./markets.js";
 import { FEED_USDC_USD, readPyth, setScenarioPrice } from "./pyth.js";
 import { airdrop, assertFork, forkClock, forkRpc, sendInstructions, setTokenBalance, timeTravel, USDC, WSOL } from "./surfnet.js";
@@ -81,13 +83,17 @@ async function publish() {
 }
 
 const faucetSeen = new Map<string, number>();
-const ipSeen = new Map<string, number[]>();
+// per client per hour, and for everyone together (see ratelimit.ts)
+const faucetLimit = new RateLimit(10, 300);
+const mirrorLimit = new RateLimit(20, 600);
+const onboardLimit = new RateLimit(5, 30);
 
 const app = Fastify({ logger: false });
 await app.register(cors, { origin: ORIGINS });
 
+const digest = (v: string) => createHash("sha256").update(v).digest();
 function authorized(h: string | undefined) {
-  return TOKEN.length >= 16 && h === `Bearer ${TOKEN}`;
+  return TOKEN.length >= 16 && h !== undefined && timingSafeEqual(digest(h), digest(`Bearer ${TOKEN}`));
 }
 
 app.get("/health", async () => ({ ok: true, fork: await assertFork().catch(() => null), scenarioPrice: scenarios[DEFAULT_MARKET], scenarios }));
@@ -107,9 +113,9 @@ app.post<{ Body: { owner: string; burner: string } }>("/mirror", async (req, rep
   if (owner === burner) return reply.code(400).send({ error: "the burner must be a separate key" });
   const now = Date.now();
   if ((mirrorSeen.get(burner) ?? 0) > now - 60_000) return reply.code(429).send({ error: "mirrored less than a minute ago" });
-  const recent = (ipSeen.get(req.ip) ?? []).filter((x) => x > now - 3_600_000);
-  if (recent.length >= 20) return reply.code(429).send({ error: "too many requests" });
-  ipSeen.set(req.ip, [...recent, now]);
+  const client = clientKey(req.headers, req.ip);
+  const limited = mirrorLimit.check(client, now);
+  if (limited) return reply.code(429).send({ error: limited === "global" ? "the demo is busy; try again in a few minutes" : "too many requests" });
   mirrorSeen.set(burner, now);
   // every market's base and quote token, once each
   const mints = new Map<string, { symbol: string; mint: string; decimals: number }>();
@@ -122,8 +128,10 @@ app.post<{ Body: { owner: string; burner: string } }>("/mirror", async (req, rep
   try {
     const bal = await readMainnetBalances(owner, [...mints.values()]);
     const balances = await mirrorOnto(rpc, await loadKey("keeper"), burner, bal);
+    mirrorLimit.record(client);
     return { owner, burner, balances, note: "fork-only copy of public mainnet balances" };
   } catch (e) {
+    mirrorSeen.delete(burner);
     return reply.code(502).send({ error: `could not read mainnet balances: ${(e as Error).message}` });
   }
 });
@@ -131,17 +139,27 @@ app.post<{ Body: { owner: string; burner: string } }>("/mirror", async (req, rep
 app.post<{ Body: { address: string } }>("/faucet", async (req, reply) => {
   let who: Address;
   try {
-    who = address(req.body.address);
+    who = address(String(req.body?.address ?? "").trim());
   } catch {
     return reply.code(400).send({ error: "invalid address" });
   }
   const now = Date.now();
   if ((faucetSeen.get(who) ?? 0) > now - 10 * 60_000) return reply.code(429).send({ error: "this address was funded recently" });
-  const ip = req.ip;
-  const recent = (ipSeen.get(ip) ?? []).filter((t) => t > now - 3_600_000);
-  if (recent.length >= 10) return reply.code(429).send({ error: "too many faucet requests" });
-  ipSeen.set(ip, [...recent, now]);
-  faucetSeen.set(who, now);
+  const client = clientKey(req.headers, req.ip);
+  const limited = faucetLimit.check(client, now);
+  if (limited) return reply.code(429).send({ error: limited === "global" ? "the faucet is busy; try again in a few minutes" : "too many faucet requests" });
+  faucetSeen.set(who, now); // blocks a concurrent second request for the same address
+  try {
+    const extra = await fund(who);
+    faucetLimit.record(client);
+    return { funded: who, sol: 2, wrappedSol: 20, usdc: 5_000, ...extra, note: "fork-only test funds" };
+  } catch (e) {
+    faucetSeen.delete(who); // a failed airdrop must not lock the address out
+    return reply.code(502).send({ error: `funding failed, try again: ${(e as Error).message}` });
+  }
+});
+
+async function fund(who: Address): Promise<Record<string, number>> {
   await airdrop(rpc, who, 2);
   await setTokenBalance(who, USDC, 5_000_000_000n); // 5,000 fork USDC
   // wrapped SOL needs real lamports backing: fund a temporary payer and wrap into the user's ATA
@@ -161,8 +179,8 @@ app.post<{ Body: { address: string } }>("/faucet", async (req, reply) => {
     await setTokenBalance(who, d.baseMint, BigInt(units) * 10n ** BigInt(feeds(name).decimals[0]));
     extra[name.split("/")[0]!] = units;
   }
-  return { funded: who, sol: 2, wrappedSol: 20, usdc: 5_000, ...extra, note: "fork-only test funds" };
-});
+  return extra;
+}
 
 type Trader = Awaited<ReturnType<typeof fundWallet>> & { signer: Awaited<ReturnType<typeof loadKey>> };
 const traders = new Map<string, Trader>();
@@ -211,7 +229,6 @@ app.post<{ Body: { seconds: number } }>("/time-travel", async (req, reply) => {
 // ---- market onboarding: any token with two classic Orca Whirlpools and Pyth feeds ----
 type Job = { id: string; mint: string; state: "queued" | "running" | "done" | "failed"; log: string[]; market?: string; error?: string };
 const jobs = new Map<string, Job>();
-const onboardSeen = new Map<string, number[]>();
 let queue: Promise<void> = Promise.resolve();
 
 async function runJob(job: Job) {
@@ -250,10 +267,9 @@ app.post<{ Body: { mint: string } }>("/markets", async (req, reply) => {
   }
   const existing = Object.entries(dep.markets).find(([, m]) => m.baseMint === mint);
   if (existing) return { id: null, state: "done", market: existing[0], log: ["already listed"] };
-  const now = Date.now();
-  const recent = (onboardSeen.get(req.ip) ?? []).filter((t) => t > now - 3_600_000);
-  if (recent.length >= 5) return reply.code(429).send({ error: "too many new markets from this address; try again later" });
-  onboardSeen.set(req.ip, [...recent, now]);
+  const client = clientKey(req.headers, req.ip);
+  if (onboardLimit.check(client)) return reply.code(429).send({ error: "too many new markets right now; try again later" });
+  onboardLimit.record(client); // counted when queued: each job runs real setup work
   const job: Job = { id: Math.random().toString(36).slice(2, 10), mint, state: "queued", log: [] };
   jobs.set(job.id, job);
   queue = queue.then(() => runJob(job));
