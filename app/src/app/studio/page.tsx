@@ -288,11 +288,13 @@ export default function Studio() {
       const userQuote = await tokenAccount(wallet.address, market.quoteMint);
       if (!userBase || !userQuote) throw new Error(`No ${market.name} token accounts. Get test funds from the wallet menu.`);
       const nonce = String(Date.now());
-      const body = (hash: string) => ({
+      type Legs = NonNullable<CompileResponse["result"]["construction"]>["legs"];
+      const openLegs = (legs: Legs) => legs.map((l) => ({ kind: KIND_NAME[l.kind], tickLower: l.tick_lower, liquidity: String(Math.round(l.liquidity_onchain)) }));
+      const body = (hash: string, legs: Legs) => ({
         owner: wallet.address,
         market: market.address,
         nonce,
-        legs: compiled.result.construction!.legs.map((l) => ({ kind: KIND_NAME[l.kind], tickLower: l.tick_lower, liquidity: String(Math.round(l.liquidity_onchain)) })),
+        legs: openLegs(legs),
         premiumBudget: String(Math.round(budget * 10 ** market.quoteDecimals)),
         expiry: String(market.now + days * 86_400),
         openReferencePrice: market.reference?.price ?? market.poolPrice,
@@ -303,18 +305,24 @@ export default function Studio() {
         userQuote,
       });
       // simulate the first transaction of the plan (begin, or the whole open if it fits)
-      const sim = await api<{ transactions: BuiltTx[]; steps: number }>("tx/build/open", { ...body("00".repeat(32)), nonce: String(Date.now() + 1) });
+      const sim = await api<{ transactions: BuiltTx[]; steps: number }>("tx/build/open", { ...body("00".repeat(32), compiled.result.construction.legs), nonce: String(Date.now() + 1) });
       const simulation = { ok: true, transactions: sim.steps, compute_units: sim.transactions.map((t) => t.computeUnits), bytes: sim.transactions.map((t) => t.bytes) };
       upd(0, { state: "done", detail: `${sim.steps} tx plan · first ${sim.transactions[0]!.computeUnits.toLocaleString()} CU` });
       upd(1, { state: "doing" });
       const final = await api<CompileResponse>("compiler/compile", request(points, { simulation }));
-      if (!final.certificate) throw new Error("Certification failed.");
-      await api("compiler/certificates", final.certificate);
+      const certified = final.result.construction;
+      if (!final.certificate || !certified) throw new Error("Certification failed.");
+      // The certificate must describe exactly the legs that are opened. Liquidity can move between
+      // Compile and Open, so the certifying run may pick other ranges: show those and stop, rather
+      // than open the old legs under the new certificate's hash.
+      const changed = JSON.stringify(openLegs(certified.legs)) !== JSON.stringify(openLegs(compiled.result.construction.legs));
       setCompiled(final);
+      if (changed) throw new Error("Liquidity moved since you compiled, so the construction changed. Review the updated ranges and press Open again.");
+      await api("compiler/certificates", final.certificate);
       upd(1, { state: "done", detail: `hash ${final.certificate.hash.slice(0, 16)}…` });
       upd(2, { state: "done", detail: "simulated before each signature" });
-      upd(3, { state: "doing", detail: "check your wallet" });
-      const built = await wallet.runPlan("tx/build/open", body(final.certificate.hash), (n, sig, of) => upd(3, { detail: `${n}/${of ?? n} confirmed`, sig }));
+      upd(3, { state: "doing", detail: "signing" });
+      const built = await wallet.runPlan("tx/build/open", body(final.certificate.hash, certified.legs), (n, sig, of) => upd(3, { detail: `${n}/${of ?? n} confirmed`, sig }));
       upd(3, { state: "done", detail: `${built.sigs.length} transaction${built.sigs.length > 1 ? "s" : ""} confirmed`, sig: built.sigs[built.sigs.length - 1] });
       setOpened(built.strategy ?? null);
     } catch (e) {
