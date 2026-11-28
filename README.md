@@ -56,7 +56,7 @@ More detail: [overview](docs/overview.md) · [math](docs/math.md) · [certificat
 | Network | Status | Addresses |
 |---|---|---|
 | Surfpool mainnet fork (the live app) | Program, five markets (SOL, JUP, BONK, KMNO, JLP against USDC), LP buckets, keeper | Program `8RQGTBgTpbvxZ9BFHpFthHRw5JkaHiUpfrMmjfUv3NN5`. Every deploy is a fresh fork, so market addresses change; the current ones are at [`/indexer/markets`](https://forge-backend-production-54df0521.up.railway.app/indexer/markets). |
-| Devnet | _deployment in progress_ | Program `8RQGTBgTpbvxZ9BFHpFthHRw5JkaHiUpfrMmjfUv3NN5` |
+| Devnet | Program deployed and config initialized. No markets are registered there (see below). | Program [`8RQGTBgTpbvxZ9BFHpFthHRw5JkaHiUpfrMmjfUv3NN5`](https://explorer.solana.com/address/8RQGTBgTpbvxZ9BFHpFthHRw5JkaHiUpfrMmjfUv3NN5?cluster=devnet), program data `Duy9iiJcYuSJwxht8zf4eaMRJUWb1KB5fEfsHPfKPfvr`, config PDA [`5nTSLJZNDu7CTRSiqEETBa67fwAm1YyKzFw3NLtjHXcq`](https://explorer.solana.com/address/5nTSLJZNDu7CTRSiqEETBa67fwAm1YyKzFw3NLtjHXcq?cluster=devnet), admin `DmY8XJd4NWhJPYoH1UzGzcE1TiNxMM7u97jZDBiQnuBW` |
 
 **Why a mainnet fork?** FORGE borrows real Orca liquidity and prices against Pyth. Devnet has neither
 deep Orca pools nor live Pyth prices for most tokens, so the live demo runs on a
@@ -69,7 +69,7 @@ accounts, with all writes kept local. No real funds are ever used.
 - **Reference prices.** The live fork markets price against Pyth (`PythPair`: two fully verified
   `PriceUpdateV2` accounts, with staleness and confidence checks), using mainnet's Pyth accounts as the
   fork serves them. The program also supports a `ForkScenario` reference: a price published by a team
-  key, used for scripted demo scenarios and on devnet, where most tokens have no live Pyth feed. That
+  key, used for scripted demo scenarios and meant for devnet, where most tokens have no live Pyth feed. That
   price is trusted, not verified. The Studio shows which kind a market uses ("Pyth" or "scenario").
 - **Admin keys.** The program upgrade authority and a separate market admin can register markets,
   change parameters for new positions, and pause opens or borrowing. They cannot move user escrow.
