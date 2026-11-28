@@ -640,14 +640,26 @@ pub fn record_recovery(ctx: Context<RecordRecovery>, leg_index: u8) -> Result<()
     let leg = s.legs[idx];
     require!(leg.executed && !leg.restored && leg.kind()?.is_borrow(), ForgeError::InvalidLeg);
 
+    // The reference accounts are fixed by the market. Check them before anything else: a caller
+    // must not be able to make "reference unavailable" true by passing the wrong account.
+    let cfg = &market.reference;
+    require_keys_eq!(ctx.accounts.reference_base.key(), cfg.base_account, ForgeError::ReferenceMismatch);
+    if cfg.kind == ReferenceKind::PythPair {
+        require_keys_eq!(ctx.accounts.reference_quote.key(), cfg.quote_account, ForgeError::ReferenceMismatch);
+    }
+    let mut reference_unavailable = false;
     let blocked = match load_reference(
         market,
         &ctx.accounts.reference_base.to_account_info(),
         Some(&ctx.accounts.reference_quote.to_account_info()),
         now,
     ) {
-        // reference unavailable: restoration cannot proceed safely
-        Err(_) => true,
+        // The registered reference is stale or too uncertain: restoration cannot proceed safely
+        // right now, but that alone may be momentary, so it only counts once the close has stalled.
+        Err(_) => {
+            reference_unavailable = true;
+            false
+        }
         Ok(reference) => {
             let p = &market.params;
             let w = read_whirlpool(&ctx.accounts.whirlpool.to_account_info())?;
@@ -672,11 +684,12 @@ pub fn record_recovery(ctx: Context<RecordRecovery>, leg_index: u8) -> Result<()
             !(target_ok && swap_ok && funded)
         }
     };
-    // A restoration that cannot execute within limits (for example a swap that would exceed
-    // the slippage bound) fails without persisting anything; once the close has stalled past
-    // the grace period it may be flagged so the exposure is visible and borrowing pauses.
+    // Recovery pauses borrowing for the whole market, so it needs proof that restoration cannot
+    // execute within limits: a valid reference showing a pool out of bounds or the escrow short, or
+    // a reference that has stayed unavailable past the grace period. A close that is merely slow is
+    // not enough; restoration is permissionless, so anyone can complete it instead.
     let stalled = now - s.close_started_at > market.params.pending_open_deadline_s as i64;
-    require!(blocked || stalled, ForgeError::RecoveryNotNeeded);
+    require!(blocked || (reference_unavailable && stalled), ForgeError::RecoveryNotNeeded);
     let first = !ctx.accounts.strategy.recovery_recorded;
     let m = &mut ctx.accounts.market;
     m.borrow_paused = true;
@@ -871,17 +884,20 @@ pub fn finalize_close<'info>(ctx: Context<'info, FinalizeClose<'info>>) -> Resul
     }
     s.keeper_bounty_paid = bounty;
 
-    // Accounting reconciliation before releasing anything.
+    // Accounting reconciliation before releasing anything. Each account must hold at least what the
+    // ledger says. These are plain token accounts that anyone can send tokens to, so a surplus is
+    // allowed (and released to the owner with the rest); requiring exact equality would let a
+    // 1-atom donation block settlement forever.
     let budget_left = token_util::amount(&a.budget.to_account_info())?;
     require!(
-        budget_left as u128 == s.premium_budget as u128 - s.premium_paid as u128 - bounty as u128,
+        budget_left as u128 >= s.premium_budget as u128 - s.premium_paid as u128 - bounty as u128,
         ForgeError::UnexpectedCpiAmounts
     );
     let esc_base = token_util::amount(&a.escrow_base.to_account_info())?;
     let esc_quote = token_util::amount(&a.escrow_quote.to_account_info())?;
     let ledger_base: u64 = s.legs().iter().map(|l| l.escrow_base).sum();
     let ledger_quote: u64 = s.legs().iter().map(|l| l.escrow_quote).sum();
-    require!(esc_base == ledger_base && esc_quote == ledger_quote, ForgeError::UnexpectedCpiAmounts);
+    require!(esc_base >= ledger_base && esc_quote >= ledger_quote, ForgeError::UnexpectedCpiAmounts);
     // provided legs: unwound legs hold proceeds + fee credits; never-executed legs hold funding
     let prov_base = token_util::amount(&a.provide_base.to_account_info())?;
     let prov_quote = token_util::amount(&a.provide_quote.to_account_info())?;
@@ -895,7 +911,7 @@ pub fn finalize_close<'info>(ctx: Context<'info, FinalizeClose<'info>>) -> Resul
             pl_quote += l.provided_quote;
         }
     }
-    require!(prov_base == pl_base && prov_quote == pl_quote, ForgeError::UnexpectedCpiAmounts);
+    require!(prov_base >= pl_base && prov_quote >= pl_quote, ForgeError::UnexpectedCpiAmounts);
 
     token_util::transfer_signed(&tp, &a.budget.to_account_info(), &a.user_quote.to_account_info(), &vault, budget_left, signer)?;
     token_util::transfer_signed(&tp, &a.escrow_quote.to_account_info(), &a.user_quote.to_account_info(), &vault, esc_quote, signer)?;

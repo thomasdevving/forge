@@ -425,8 +425,8 @@ pub struct Strategy {
     pub authority_bump: u8,
     pub provide_base_bump: u8,
     pub provide_quote_bump: u8,
-    /// When the close (or abort) was authorized; a close stalled longer than the market's
-    /// pending deadline may be flagged as Recovery by anyone.
+    /// When the close (or abort) was authorized; if the reference stays unavailable longer than the
+    /// market's pending deadline after this, anyone may flag the close as Recovery.
     pub close_started_at: i64,
     pub leg_count: u8,
     /// Heap-allocated on deserialization (a fixed array would overflow the 4 KB SBF frame).

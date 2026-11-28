@@ -303,6 +303,11 @@ pub fn deposit_liquidity(ctx: Context<DepositLiquidity>, liquidity: u128, max_ba
 
     let tp = pool.token_program.to_account_info();
     let lp_info = a.lp.to_account_info();
+    // Staging is a shared, vault-owned pass-through. Anyone can send tokens to it, so compare against
+    // its balance before this deposit rather than requiring it to be empty (which a 1-atom donation
+    // would break for every later deposit in the market).
+    let staged_base0 = token_util::amount(a.staging_base.as_ref())?;
+    let staged_quote0 = token_util::amount(a.staging_quote.as_ref())?;
     token_util::transfer_from_user(&tp, a.lp_base.as_ref(), a.staging_base.as_ref(), &lp_info, need_base)?;
     token_util::transfer_from_user(&tp, a.lp_quote.as_ref(), a.staging_quote.as_ref(), &lp_info, need_quote)?;
 
@@ -315,7 +320,8 @@ pub fn deposit_liquidity(ctx: Context<DepositLiquidity>, liquidity: u128, max_ba
     let pos_after = read_position(pool.position.as_ref())?;
     require!(pos_after.liquidity == pos_before.liquidity + liquidity, ForgeError::UnexpectedCpiAmounts);
     require!(
-        token_util::amount(a.staging_base.as_ref())? == 0 && token_util::amount(a.staging_quote.as_ref())? == 0,
+        token_util::amount(a.staging_base.as_ref())? == staged_base0
+            && token_util::amount(a.staging_quote.as_ref())? == staged_quote0,
         ForgeError::UnexpectedCpiAmounts
     );
 
